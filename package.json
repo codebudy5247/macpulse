@@ -1,0 +1,17 @@
+{
+  "name": "pcmon",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node bin/pcmon.js"
+  },
+  "license": "ISC",
+  "description": "Mac monitoring: terminal dashboard, menu-bar app and threshold alerts",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
+    "systeminformation": "^5.33.32"
+  },
+  "type": "module",
+  "bin": {
+    "pcmon": "bin/pcmon.js"
+  }
+}
