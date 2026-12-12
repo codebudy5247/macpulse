@@ -46,7 +46,7 @@ Tabs show live badges: active alerts on Overview, remote sessions on Network, `o
 
 ### Agent tab
 
-A hands-on assistant for this Mac. Type or talk: *"Open my Downloads folder"*, *"Play lofi hip hop on YouTube"*, *"Search YouTube for cooking videos"*, *"Open YouTube"*, *"What's the weather in Delhi?"*, *"Open the PDF I downloaded yesterday"*, *"Volume 30 and dark mode"*, *"Remind me in 20 minutes to stretch"*, *"What's slowing my Mac down?"*, *"Restart autodm-worker"*.
+A hands-on assistant for this Mac. Type or talk: *"Open my Downloads folder"*, *"Play lofi hip hop on YouTube"*, *"Search YouTube for cooking videos"*, *"Open YouTube"*, *"What's the weather in Delhi?"*, *"Open the PDF I downloaded yesterday"*, *"Volume 30 and dark mode"*, *"Remind me in 20 minutes to stretch"*, *"What's slowing my Mac down?"*, *"Restart my-api in PM2"*.
 
 | Does right away | Asks you first |
 |---|---|
