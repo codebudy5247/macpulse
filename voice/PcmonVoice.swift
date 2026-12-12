@@ -31,7 +31,7 @@ enum Opt {
     static var sayVoice = ""   // --voice: the voice for "Yes?", to match the replies
     // words the recognizer should expect (boosts names it would otherwise mishear)
     static var hints = ["Jarvis", "hey Jarvis", "pcmon", "Docker", "PM2", "YouTube", "Spotify", "Downloads", "Desktop", "Finder",
-                        "Safari", "Chrome", "Wi-Fi", "dark mode", "Claude", "container", "lofi"]
+                        "Safari", "Chrome", "Wi-Fi", "dark mode", "Claude", "container", "lofi", "Netflix", "skip intro", "next episode", "Prime Video", "Hotstar"]
 }
 var argIter = CommandLine.arguments.dropFirst().makeIterator()
 while let a = argIter.next() {

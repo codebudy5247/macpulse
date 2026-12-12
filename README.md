@@ -67,6 +67,8 @@ Recognition is **on-device only** in this mode: the listener refuses to run if y
 
 **Follow-ups.** After a spoken reply, Jarvis listens about 8 s more without the wake word (soft Tink; a Pop when it stops).
 
+**Netflix and videos in the browser.** Jarvis can control pages in your own Chrome, signed in as you: *"play Stranger Things on Netflix"* searches Netflix and starts the top match (a series continues where your profile left off); *"pause"*, *"resume"*, *"go back 10 seconds"*, *"forward 2 minutes"*, *"skip intro"*, *"next episode"*, *"mute the video"* act on whatever video is playing in a tab (Netflix, YouTube, Prime Video, Hotstar, any site). The agent can also list tabs, read a page and click its buttons and links; clicks that could buy, send, post, delete or sign out ask you first. One-time setup: in Chrome turn on **View → Developer → Allow JavaScript from Apple Events**, and allow pcmon to control Chrome when macOS asks. Note that this Chrome setting lets any app you've allowed to control Chrome run scripts in your pages. Fullscreen can't be triggered this way (lib/browser-tools.js).
+
 **Interrupting.** Say "hey Jarvis" while it's talking: it goes quiet at once and listens. Then ask something new, or say "stop" (or "never mind", "thanks") to just end it.
 
 **End of turn.** A request ends after a 0.6 s pause when it already sounds complete, or after `silenceSeconds` (1.0 s) when it trails off on a word like "the" or "play".
