@@ -15,6 +15,7 @@ ${b('Usage')}
   pcmon                 live full-screen dashboard (press ? inside for keys)
   pcmon procs|net|pm2|docker|claude   open the dashboard on that tab
   pcmon ask             open the Agent tab (also: pcmon chat)
+  pcmon kokoro setup [voice] a natural local voice for Jarvis (Kokoro, ~250 MB); off | status | voices
   pcmon wake on|off|status   say "hey Jarvis …" anytime to talk to the agent (always listening, on-device);
                              the waveform icon in the menu bar opens the Jarvis window
   pcmon status          one-shot summary + background service state
@@ -155,6 +156,7 @@ async function main() {
       if (args[0] === '--woke' || args[0] === '--idle') return void (await deliverStatus(args[0].slice(2)));
       return void (await deliver(args.join(' ').trim()));
     }
+    case 'kokoro': return (await import('../lib/kokoro.js')).kokoroCli(args[0], args[1]); // local neural voice (lib/kokoro.js)
     case 'webtask-run': return (await import('../lib/webtask.js')).runWebTask(args[0]); // a detached web task (see lib/webtask.js)
     case 'jarvisd': return (await import('../lib/jarvisd.js')).runJarvisd(); // run by launchd (com.pcmon.jarvis)
     case 'agent': return (await import('../lib/agent.js')).runAgent();
