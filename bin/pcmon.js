@@ -155,6 +155,7 @@ async function main() {
       if (args[0] === '--woke' || args[0] === '--idle') return void (await deliverStatus(args[0].slice(2)));
       return void (await deliver(args.join(' ').trim()));
     }
+    case 'webtask-run': return (await import('../lib/webtask.js')).runWebTask(args[0]); // a detached web task (see lib/webtask.js)
     case 'jarvisd': return (await import('../lib/jarvisd.js')).runJarvisd(); // run by launchd (com.pcmon.jarvis)
     case 'agent': return (await import('../lib/agent.js')).runAgent();
     case 'install': return (await import('../lib/launchd.js')).install({ menubar: !args.includes('--no-menubar') });
