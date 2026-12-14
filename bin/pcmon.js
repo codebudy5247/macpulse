@@ -15,8 +15,10 @@ ${b('Usage')}
   pcmon                 live full-screen dashboard (press ? inside for keys)
   pcmon procs|net|pm2|docker|claude   open the dashboard on that tab
   pcmon ask             open the Agent tab (also: pcmon chat)
-  pcmon kokoro setup [voice] a natural local voice for Jarvis (Kokoro, ~250 MB); off | status | voices
+  pcmon kokoro setup [voice] a natural local voice for the assistant (Kokoro, ~250 MB); off | status | voices
   pcmon wake on|off|status   say "hey Jarvis …" anytime to talk to the agent (always listening, on-device);
+  pcmon wake setup [model]   spot the wake word with a small local model (reliable; default hey_jarvis);
+                             \`pcmon wake apple\` goes back to Apple's recognizer ("hey <agent.wake.name>")
                              the waveform icon in the menu bar opens the Jarvis window
   pcmon status          one-shot summary + background service state
   pcmon install         start alert agent + menu-bar app at login (launchd)
@@ -119,24 +121,41 @@ function snooze() {
 async function wake() {
   const w = await import('../lib/wake.js');
   const sub = args[0] || 'status';
-  const name = loadConfig().agent?.wake?.name || 'Jarvis';
-  if (sub === 'on') {
+  const { wakePhraseFor, installWakeword, BUILTIN } = await import('../lib/wakeword.js');
+  const wcfg = loadConfig().agent?.wake || {};
+  const name = wcfg.name || 'Atlas';
+  const phrase = wakePhraseFor(wcfg);
+  if (sub === 'setup' || sub === 'apple') { // switch how the wake word is spotted
+    const raw = readJSON(PATHS.config) || {};
+    raw.agent = raw.agent || {};
+    const cur = raw.agent.wake || {};
+    if (sub === 'setup') {
+      const model = args[1] || cur.model || 'hey_jarvis';
+      if (!model.endsWith('.onnx') && !BUILTIN[model]) { console.error(`Unknown model "${model}". Built in: ${Object.keys(BUILTIN).join(', ')}, or the path of an .onnx file.`); process.exitCode = 1; return; }
+      console.log('Installing the wake word detector (openWakeWord, ~110 MB with onnxruntime)…');
+      try { installWakeword(model); } catch (e) { console.error(`Setup failed: ${e.message}`); process.exitCode = 1; return; }
+      raw.agent.wake = { ...cur, engine: 'openwakeword', model };
+    } else raw.agent.wake = { ...cur, engine: 'apple' };
+    fs.writeFileSync(PATHS.config, JSON.stringify(raw, null, 2) + '\n');
+    if (!w.wakeState().installed) return console.log(`Done. Turn it on with \`pcmon wake on\`, then say "${wakePhraseFor(raw.agent.wake)}".`);
+  }
+  if (sub === 'on' || sub === 'setup' || sub === 'apple') {
     try {
       const n = await w.wakeOn();
-      console.log(`Listening for "hey ${n}" — on-device, starts at login.`);
-      console.log(dim(`Say "hey ${n}, open my downloads folder". The first time, macOS may ask to allow the microphone and speech recognition for "pcmon voice".`));
-      console.log(dim('Change the name: `pcmon config edit` → agent.wake.name, then `pcmon wake on` again. Turn off: `pcmon wake off`.'));
+      console.log(`Listening for "${n}" — on-device, starts at login.`);
+      console.log(dim(`Say "${n}, open my downloads folder". The first time, macOS may ask to allow the microphone and speech recognition for "pcmon voice".`));
+      console.log(dim('Wake word model: `pcmon wake setup [hey_jarvis|alexa|hey_mycroft|file.onnx]`; Apple\'s recognizer (says "hey <agent.wake.name>", less reliable): `pcmon wake apple`. Off: `pcmon wake off`.'));
     } catch (e) { console.error(`Could not start the wake listener: ${e.message}`); process.exitCode = 1; }
   } else if (sub === 'off') {
     w.wakeOff();
     console.log('Wake word off. The microphone is no longer used in the background.');
   } else {
     const st = w.wakeState();
-    console.log(!st.installed ? `Wake word off. Turn on with \`pcmon wake on\` (then say "hey ${name}").`
-      : st.running ? `Listening for "hey ${name}" (pid ${st.pid}).` : 'Wake word is on but the listener is not running. Recent log:');
+    console.log(!st.installed ? `Wake word off. Turn on with \`pcmon wake on\` (then say "${phrase}").`
+      : st.running ? `Listening for "${phrase}" (pid ${st.pid}).` : 'Wake word is on but the listener is not running. Recent log:');
     if (st.installed) for (const l of w.wakeLogTail(st.running ? 3 : 6)) console.log(dim('  ' + l));
     const j = (await import('../lib/jarvisd.js')).jarvisState();
-    console.log(!j.installed ? 'Jarvis helper not installed (run `pcmon install`).' : j.running ? `Jarvis helper running (pid ${j.pid}).` : 'Jarvis helper installed but not running: see ~/Library/Logs/pcmon/jarvis.log');
+    console.log(!j.installed ? `${name} helper not installed (run \`pcmon install\`).` : j.running ? `${name} helper running (pid ${j.pid}).` : `${name} helper installed but not running: see ~/Library/Logs/pcmon/jarvis.log`);
   }
 }
 

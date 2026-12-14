@@ -176,7 +176,7 @@ func orbImage(state: String, level: Double, t: Double) -> NSImage {
         default: return (.systemBlue, .systemCyan)
         }
     }()
-    return artImage(NSSize(width: 18, height: 18), label: "Jarvis (\(state))") { c in
+    return artImage(NSSize(width: 18, height: 18), label: "Assistant (\(state))") { c in
         let o = CGPoint(x: 9, y: 9)
         func dot(_ r: Double, _ col: NSColor) {
             let space = CGColorSpaceCreateDeviceRGB()
@@ -498,6 +498,8 @@ final class Jarvis: ObservableObject {
     @Published var partial = ""
     @Published var connected = false
     @Published var visible = false // the window is open; the orb animates only then
+    @Published var name = "Atlas"  // the assistant's name (agent.wake.name), sent by the helper
+    var onName: ((String) -> Void)?
     var onState: ((String) -> Void)?
 
     func start() { Thread { self.loop() }.start() }
@@ -557,6 +559,7 @@ final class Jarvis: ObservableObject {
                      tools: $0.arr("tools").compactMap { $0.str("name") }, meta: $0.str("meta") ?? "")
             }
             setState(e.str("state") ?? "idle")
+            if let n = e.str("name"), !n.isEmpty { name = n; onName?(n) }
         case "state":
             setState(e.str("state") ?? "idle")
         case "user":
@@ -664,20 +667,20 @@ struct JarvisView: View {
     var openDashboard: () -> Void
 
     var status: String {
-        if !j.connected { return "The Jarvis helper isn't running." }
+        if !j.connected { return "The \(j.name) helper isn't running." }
         switch j.state {
         case "wake": return "Listening…"
         case "listening": return j.partial.isEmpty ? "Listening… speak now" : "“\(j.partial)”"
         case "thinking": return "Thinking…"
         case "speaking": return "Speaking…"
-        default: return "Say “hey Jarvis”, or type below"
+        default: return "Say “hey \(j.name)”, or type below"
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Jarvis").font(.headline)
+                Text(j.name).font(.headline)
                 Spacer()
                 Button(action: openDashboard) { Image(systemName: "rectangle.and.text.magnifyingglass") }
                     .buttonStyle(.borderless).help("Open the pcmon dashboard")
@@ -690,7 +693,7 @@ struct JarvisView: View {
             Text(status).font(.callout).foregroundColor(j.state == "idle" ? .secondary : .primary)
                 .lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 16).frame(height: 36)
             if !j.connected {
-                Button("Start Jarvis helper") {
+                Button("Start \(j.name) helper") {
                     let p = Process()
                     p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
                     p.arguments = ["kickstart", "gui/\(getuid())/com.pcmon.jarvis"]
@@ -714,7 +717,7 @@ struct JarvisView: View {
             Divider()
 
             HStack(spacing: 8) {
-                TextField("Ask Jarvis…", text: $input)
+                TextField("Ask \(j.name)…", text: $input)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(send)
                 if j.state == "thinking" || j.state == "speaking" {
@@ -760,9 +763,10 @@ final class JarvisBar: NSObject, NSPopoverDelegate {
         if let b = item.button {
             b.target = self
             b.action = #selector(toggle)
-            b.toolTip = "Jarvis"
+            b.toolTip = jarvis.name
         }
         jarvis.onState = { [weak self] s in self?.show(state: s) }
+        jarvis.onName = { [weak self] n in self?.item.button?.toolTip = n }
         show(state: "idle")
         jarvis.start()
     }

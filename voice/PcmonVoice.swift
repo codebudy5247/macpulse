@@ -25,12 +25,15 @@ enum Opt {
     static var handle: FileHandle?
     static let writeQueue = DispatchQueue(label: "out")
     static var wake = false
-    static var wakeName = "Jarvis"
+    static var wakeName = "Atlas"
     static var onWake: [String] = []
     static var debug = false
+    static var aliases: [String] = []   // --aliases: more ways the recognizer mishears the name
+    static var detector: [String] = []  // --detector-arg (repeated): a wake word detector to pipe 16 kHz audio to
+    static var phrase = ""              // --phrase: the wake phrase, for the log ("hey Jarvis")
     static var sayVoice = ""   // --voice: the voice for "Yes?", to match the replies
     // words the recognizer should expect (boosts names it would otherwise mishear)
-    static var hints = ["Jarvis", "hey Jarvis", "pcmon", "Docker", "PM2", "YouTube", "Spotify", "Downloads", "Desktop", "Finder",
+    static var hints = ["pcmon", "Docker", "PM2", "YouTube", "Spotify", "Downloads", "Desktop", "Finder",
                         "Safari", "Chrome", "Wi-Fi", "dark mode", "Claude", "container", "lofi", "Netflix", "skip intro", "next episode", "Prime Video", "Hotstar"]
 }
 var argIter = CommandLine.arguments.dropFirst().makeIterator()
@@ -43,11 +46,19 @@ while let a = argIter.next() {
     case "--wake": Opt.wake = true
     case "--debug": Opt.debug = true   // logs transcripts: testing only
     case "--name": Opt.wakeName = argIter.next() ?? Opt.wakeName
+    case "--detector-arg": if let v = argIter.next() { Opt.detector.append(v) }
+    case "--phrase": Opt.phrase = argIter.next() ?? ""
+    case "--aliases": Opt.aliases += (argIter.next() ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     case "--voice": Opt.sayVoice = argIter.next() ?? ""
     case "--hints": Opt.hints += (argIter.next() ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     case "--": while let r = argIter.next() { Opt.onWake.append(r) }
     default: break
     }
+}
+// with a wake word model the name to listen for (and strip from the request) is the one in its phrase
+if !Opt.detector.isEmpty, !Opt.phrase.isEmpty {
+    let spoken = Opt.phrase.replacingOccurrences(of: "^\\s*(hey|hi|ok|okay)\\s+", with: "", options: [.regularExpression, .caseInsensitive])
+    if !spoken.isEmpty { Opt.wakeName = spoken }
 }
 if Opt.wake { runWakeMode() }
 if Opt.outPath.isEmpty { exit(2) }
@@ -253,11 +264,35 @@ final class WakeListener {
     let followFile = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/pcmon/followup").path
 
+    let nameRe: NSRegularExpression   // the real name only
+    // With a wake word detector (--detector-arg), the recognizer only runs after the wake word: the detector
+    // gets 16 kHz audio all the time, and the last 1.5 s is replayed into the recognizer when it fires.
+    var oww: Bool { !Opt.detector.isEmpty }
+    var detector: Process?
+    var detectorIn: FileHandle?
+    let audioQ = DispatchQueue(label: "wake.audio")
+    var converter: AVAudioConverter?
+    let detectorFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+    var recent: [AVAudioPCMBuffer] = []   // the last ~1.5 s of microphone audio (audioQ only)
+    var recentFrames: AVAudioFrameCount = 0
+    var waitingLogged = false
+    var failStreakLogged = false
+
     init(name: String) {
-        // "hey jarvis", "hi jarvis", "ok jarvis", or the bare name; plus a few common mishearings of the name
-        var names = [NSRegularExpression.escapedPattern(for: name.lowercased())]
-        if name.lowercased() == "jarvis" { names += ["jarvi", "jervis", "jarvus", "service"] }
-        wakeRe = try! NSRegularExpression(pattern: "\\b(?:hey|hi|ok|okay|hay|a)?[\\s,.!]*(?:\(names.joined(separator: "|")))\\b[\\s,.!?]*", options: [.caseInsensitive])
+        // "hey atlas", "hi atlas", "ok atlas", or the bare name; plus common mishearings of the name
+        // (built in for the default names, more with --aliases). A misheard form only wakes after hey/hi/ok.
+        let lower = name.lowercased()
+        var aliases: [String] = Opt.aliases
+        if lower == "jarvis" { aliases += ["jarvi", "jervis", "jarvus", "service"] }
+        if lower == "atlas" { aliases += ["at last", "atlast", "atlus", "atlis", "atlass", "atlases", "at las", "outlast", "at less", "adlas", "hatless"] }
+        let esc = { (s: String) in NSRegularExpression.escapedPattern(for: s.lowercased()).replacingOccurrences(of: " ", with: "[\\s,.]+") }
+        let names = [esc(name)] + aliases.filter { $0.lowercased() != lower }.map(esc)
+        wakeRe = try! NSRegularExpression(pattern: "\\b(?:hey|hi|hai|ok|okay|hay|a)?[\\s,.!]*(?:\(names.joined(separator: "|")))\\b[\\s,.!?]*", options: [.caseInsensitive])
+        nameRe = try! NSRegularExpression(pattern: "\\b\(esc(name))\\b", options: [.caseInsensitive])
+    }
+
+    func hasName(_ t: String) -> Bool {
+        nameRe.firstMatch(in: t, range: NSRange(location: 0, length: (t as NSString).length)) != nil
     }
 
     func start() {
@@ -275,20 +310,35 @@ final class WakeListener {
 
     func begin() {
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: Opt.localeId)) else { wlog("language \(Opt.localeId) not supported; stopping"); exit(0) }
-        // always-on listening must never send audio off the Mac
-        guard rec.supportsOnDeviceRecognition else { wlog("on-device speech recognition is not available for \(rec.locale.identifier); stopping"); exit(0) }
+        // always-on listening must never send audio off the Mac. macOS sometimes removes its speech model
+        // for a while (while it swaps in an update): wait for it to come back instead of quitting.
+        guard rec.supportsOnDeviceRecognition else {
+            if !waitingLogged {
+                wlog("the on-device speech model for \(rec.locale.identifier) is not on this Mac right now (macOS may be updating it); checking every 30 s")
+                waitingLogged = true
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.begin() }
+            return
+        }
+        if waitingLogged { wlog("the on-device speech model is back"); waitingLogged = false }
         recognizer = rec
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else { wlog("no microphone input; retrying later"); exit(1) }
+        if oww {
+            converter = AVAudioConverter(from: format, to: detectorFormat)
+            startDetector()
+        }
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             self.lock.lock(); let r = self.request; self.lock.unlock()
             r?.append(buffer)
+            if self.oww, let copy = self.copy(buffer) { self.audioQ.async { self.feed(copy) } }
         }
         engine.prepare()
         do { try engine.start() } catch { wlog("could not start the microphone: \(error.localizedDescription)"); exit(1) }
-        wlog("listening for \"hey \(Opt.wakeName)\" (\(rec.locale.identifier), on-device)")
-        newTask()
+        let phrase = Opt.phrase.isEmpty ? "hey \(Opt.wakeName)" : Opt.phrase
+        wlog("listening for \"\(phrase)\" (\(oww ? "wake word model" : "speech recognizer"), \(rec.locale.identifier), on-device)")
+        if !oww { newTask() }
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in self.tick() }
         // the input device can change (headphones, display mic): restart cleanly
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in
@@ -329,8 +379,17 @@ final class WakeListener {
                         if self.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { self.newTask(); return }
                         self.finish(); return
                     }
+                    if self.oww { self.idle(); return }   // the detector listens while idle
                     // back off if the recognizer keeps failing right away
-                    if Date().timeIntervalSince(self.taskStarted) < 2 { self.quickFailures += 1 } else { self.quickFailures = 0 }
+                    if Date().timeIntervalSince(self.taskStarted) < 2 { self.quickFailures += 1 } else { self.quickFailures = 0; self.failStreakLogged = false }
+                    if self.quickFailures > 3 && !self.failStreakLogged {
+                        self.failStreakLogged = true
+                        wlog("speech recognition keeps failing: \(error?.localizedDescription ?? "no detail")")
+                        // the speech model went away: restart (launchd) and wait for it in begin()
+                        if SFSpeechRecognizer(locale: self.recognizer.locale)?.supportsOnDeviceRecognition != true {
+                            wlog("the on-device speech model went away; restarting"); exit(1)
+                        }
+                    }
                     let delay = self.quickFailures > 3 ? 5.0 : 0.0
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { if gen == self.generation { self.newTask() } }
                 }
@@ -349,13 +408,16 @@ final class WakeListener {
         if Opt.debug { wlog("heard: \(t)") }
         if ackPlaying { return } // that's our own "Yes?" 
         if !awake {
+            if oww { return }   // the detector decides when to wake
             guard let rest = afterWake(t) else { return }
             // a bare name only counts with "hey/hi/ok" or at the very start, so "I told Jarvis" in a conversation does not wake it
             let ns = t as NSString
             let m = wakeRe.matches(in: t, range: NSRange(location: 0, length: ns.length)).last!
             let phrase = ns.substring(with: m.range).lowercased()
-            let greeted = phrase.range(of: "^\\s*(hey|hi|ok|okay|hay|a)\\b", options: .regularExpression) != nil
+            let greeted = phrase.range(of: "^\\s*(hey|hi|hai|ok|okay|hay|a)\\b", options: .regularExpression) != nil
             if !greeted && m.range.location > 2 { return }
+            // a misheard form ("at last") only counts after hey/hi/ok: "At last, it works" must not wake it
+            if !greeted && !hasName(phrase) { if Opt.debug { wlog("ignored: no greeting before \(phrase)") }; return }
             awake = true
             acked = false
             wakeAt = Date()
@@ -365,7 +427,7 @@ final class WakeListener {
             wlog("woke")
         } else if let rest = afterWake(t) {
             command = rest
-        } else if !t.lowercased().contains(Opt.wakeName.lowercased()) {
+        } else if !hasName(t) {
             // a new segment (after a pause) holds only the request
             command = t
         }
@@ -379,19 +441,20 @@ final class WakeListener {
             if ackPlaying && now.timeIntervalSince(wakeAt) > 8 { ackPlaying = false } // last resort, if "Yes?" never ended
             if ackPlaying { return }
             if !cmd.isEmpty && now.timeIntervalSince(lastChange) > endSilence(cmd) { finish() }
-            else if cmd.isEmpty && !acked && now.timeIntervalSince(wakeAt) > 1.3 { ack() }   // "hey Jarvis" … pause
+            // "hey Jarvis" … pause: answer "Yes?", but not while words are still coming in (the request may be starting)
+            else if cmd.isEmpty && !acked && now.timeIntervalSince(wakeAt) > 1.3 && now.timeIntervalSince(lastChange) > 1.0 { ack() }
             else if cmd.isEmpty && now.timeIntervalSince(wakeAt) > 8 {
                 awake = false
                 wlog(followUp ? "no follow-up question" : "no request after the wake word")
                 followUp = false
                 sound("Pop", volume: 0.6)
                 notify("--idle")
-                newTask()
+                idle()
             }
             else if now.timeIntervalSince(wakeAt) > 30 { finish() }
         } else if checkFollowUp(now) {
             return
-        } else {
+        } else if !oww {
             // start a fresh transcript now and then, during a quiet moment
             let age = now.timeIntervalSince(taskStarted)
             if (age > 50 && now.timeIntervalSince(lastChange) > 1.2) || age > 120 { newTask() }
@@ -419,15 +482,106 @@ final class WakeListener {
         var cmd = command
         // never send the wake words themselves
         while let rest = afterWake(cmd), (cmd as NSString).length - (rest as NSString).length <= 20 + Opt.wakeName.count,
-              cmd.lowercased().range(of: Opt.wakeName.lowercased()).map({ cmd.distance(from: cmd.startIndex, to: $0.lowerBound) < 12 }) == true {
+              let m = wakeRe.firstMatch(in: cmd, range: NSRange(location: 0, length: (cmd as NSString).length)), m.range.location < 12 {
             cmd = rest
         }
+        // the replayed audio can hold the wake phrase as the recognizer misheard it: "Hey, what time is it"
+        if oww { cmd = cmd.replacingOccurrences(of: "^\\s*(hey|hi|hai|hay|ok|okay)\\b[\\s,.!]*", with: "", options: [.regularExpression, .caseInsensitive]) }
         cmd = cmd.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
         if let f = cmd.first { cmd = f.uppercased() + cmd.dropFirst() }
         command = ""
-        if cmd.isEmpty { wlog("no request after the wake word"); newTask(); return }
+        if cmd.isEmpty { wlog("no request after the wake word"); idle(); return }
         dispatch(cmd)
+        idle()
+    }
+
+    // back to waiting for the wake word: a fresh transcript, or (with a detector) no recognizer at all
+    func idle() {
+        guard oww else { newTask(); return }
+        generation += 1
+        task?.cancel(); task = nil
+        request?.endAudio()
+        lock.lock(); request = nil; lock.unlock()
+        transcript = ""
+    }
+
+    // ---------- wake word detector ----------
+    func startDetector() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: Opt.detector[0])
+        p.arguments = Array(Opt.detector.dropFirst())
+        let inPipe = Pipe(), outPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe   // stderr goes to our log
+        var partial = ""
+        outPipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            guard !d.isEmpty, let s = String(data: d, encoding: .utf8) else { return }
+            partial += s
+            while let nl = partial.firstIndex(of: "\n") {
+                let line = String(partial[..<nl]).trimmingCharacters(in: .whitespaces)
+                partial = String(partial[partial.index(after: nl)...])
+                DispatchQueue.main.async { self.detectorSaid(line) }
+            }
+        }
+        p.terminationHandler = { proc in
+            DispatchQueue.main.async { wlog("the wake word detector stopped (status \(proc.terminationStatus)); restarting"); exit(1) }
+        }
+        do { try p.run() } catch { wlog("could not start the wake word detector: \(error.localizedDescription)"); exit(1) }
+        detector = p
+        detectorIn = inPipe.fileHandleForWriting
+    }
+
+    func detectorSaid(_ line: String) {
+        if line == "ready" { if Opt.debug { wlog("wake word detector ready") }; return }
+        guard line.hasPrefix("wake") else { return }
+        let score = line.split(separator: " ").dropFirst().first.map(String.init) ?? "?"
+        guard !awake, !ackPlaying else { return }
+        awake = true
+        acked = true      // no spoken "Yes?": the chime says it is listening, and "Yes?" would talk over the request
+        followUp = false
+        wakeAt = Date()
+        lastChange = Date()
+        command = ""
+        cue()
+        notify("--woke")
+        wlog("woke (score \(score))")
         newTask()
+        // replay the last 1.5 s so a request said in the same breath ("hey Jarvis what time is it") is not cut
+        let replay = audioQ.sync { recent }
+        lock.lock(); let r = request; lock.unlock()
+        for b in replay { r?.append(b) }
+    }
+
+    func copy(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let c = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: b.frameLength) else { return nil }
+        c.frameLength = b.frameLength
+        let n = Int(b.frameLength)
+        if let s = b.floatChannelData, let d = c.floatChannelData {
+            for ch in 0..<Int(b.format.channelCount) { d[ch].update(from: s[ch], count: n) }
+        } else if let s = b.int16ChannelData, let d = c.int16ChannelData {
+            for ch in 0..<Int(b.format.channelCount) { d[ch].update(from: s[ch], count: n) }
+        } else { return nil }
+        return c
+    }
+
+    // audioQ: keep the recent audio, convert to 16 kHz mono 16-bit, and pipe it to the detector
+    func feed(_ b: AVAudioPCMBuffer) {
+        recent.append(b); recentFrames += b.frameLength
+        let keep = AVAudioFrameCount(b.format.sampleRate * 1.5)
+        while recentFrames - recent[0].frameLength >= keep { recentFrames -= recent.removeFirst().frameLength }
+        guard let conv = converter, let fh = detectorIn else { return }
+        let cap = AVAudioFrameCount(Double(b.frameLength) * 16000 / b.format.sampleRate) + 32
+        guard let out = AVAudioPCMBuffer(pcmFormat: detectorFormat, frameCapacity: cap) else { return }
+        var given = false
+        var err: NSError?
+        conv.convert(to: out, error: &err) { _, status in
+            if given { status.pointee = .noDataNow; return nil }
+            given = true; status.pointee = .haveData; return b
+        }
+        guard err == nil, out.frameLength > 0, let p = out.int16ChannelData else { return }
+        let data = Data(bytes: p[0], count: Int(out.frameLength) * 2)
+        do { try fh.write(contentsOf: data) } catch { detectorIn = nil }   // the termination handler restarts us
     }
 
     func dispatch(_ cmd: String) {
@@ -508,6 +662,7 @@ func runWakeMode() -> Never {
     setvbuf(stdout, nil, _IOLBF, 0)
     let w = WakeListener(name: Opt.wakeName)
     signal(SIGTERM, SIG_DFL)
+    signal(SIGPIPE, SIG_IGN)   // a dead detector must not kill the listener mid-write
     w.start()
     withExtendedLifetime(w) { RunLoop.main.run() }
     exit(0)
